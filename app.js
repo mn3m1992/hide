@@ -61,7 +61,7 @@ function $(id) { return document.getElementById(id); }
 
 /* ---------- app state (mirror of host state on guest) ---------- */
 var S = null;              // game state
-var ME = { host: false, code: '', conn: null, peer: null, joined: false, openAt: 0 };
+var ME = { host: false, code: '', token: '', key: '', joined: false, lastSeen: 0, retry: null };
 var RENDER = { leftAt: 0, left: 0, hideSel: null, charSel: null, cdUntil: 0, busyUntil: 0, msg: '' };
 
 function blankState() {
@@ -90,19 +90,165 @@ function beep(freq, dur, type, vol) {
 }
 function buzz(ms) { if (navigator.vibrate) try { navigator.vibrate(ms); } catch (e) {} }
 
-/* ---------- networking ---------- */
-var ICE = {
-  iceServers: [
-    { urls: ['stun:stun.l.google.com:19302', 'stun:stun1.l.google.com:19302'] },
-    { urls: 'turn:openrelay.metered.ca:80', username: 'openrelayproject', credential: 'openrelayproject' },
-    { urls: 'turn:openrelay.metered.ca:443', username: 'openrelayproject', credential: 'openrelayproject' },
-    { urls: 'turn:openrelay.metered.ca:443?transport=tcp', username: 'openrelayproject', credential: 'openrelayproject' },
-    { urls: ['turn:eu-0.turn.peerjs.com:3478', 'turn:us-0.turn.peerjs.com:3478'], username: 'peerjs', credential: 'peerjsp' }
-  ],
-  sdpSemantics: 'unified-plan'
+/* ---------- transport: MQTT over secure WebSocket + AES-GCM ----------
+   The room link carries two independent random 128-bit values in the URL fragment:
+   a topic token and an AES-GCM key. The fragment never leaves the browser, so the
+   broker only ever sees ciphertext on a topic that cannot be guessed. Payloads hold
+   game state only: no names, no numbers, no text the players type. */
+var BROKER_URL = 'wss://broker.emqx.io:8084/mqtt';
+var TOPIC_PREFIX = 'estakhba1/';
+
+var TE = new TextEncoder(), TD = new TextDecoder();
+function bytesToHex(b) { var s = ''; for (var i = 0; i < b.length; i++) s += (b[i] < 16 ? '0' : '') + b[i].toString(16); return s; }
+function hexToBytes(h) { var out = new Uint8Array(h.length >> 1); for (var i = 0; i < out.length; i++) out[i] = parseInt(h.substr(i * 2, 2), 16); return out; }
+function randHex(n) { var b = new Uint8Array(n); crypto.getRandomValues(b); return bytesToHex(b); }
+function toB64(bytes) { var s = ''; for (var i = 0; i < bytes.length; i++) s += String.fromCharCode(bytes[i]); return btoa(s); }
+function fromB64(str) { var bin = atob(str); var out = new Uint8Array(bin.length); for (var i = 0; i < bin.length; i++) out[i] = bin.charCodeAt(i); return out; }
+function cat(a, b) { var o = new Uint8Array(a.length + b.length); o.set(a); o.set(b, a.length); return o; }
+
+var NET = {
+  ws: null, topic: null, key: null, cid: '', role: '', ready: false, want: false,
+  buf: new Uint8Array(0), pid: 1, retry: 0, q: Promise.resolve(), timer: null,
+  onUp: null, tx: 0, rx: 0, lastTx: ''
 };
 
-function peerIdFor(code) { return PREFIX + code; }
+/* minimal MQTT 3.1.1 client: CONNECT, SUBSCRIBE, PUBLISH qos0, PINGREQ */
+function mqttStr(str) { var b = TE.encode(str); var o = new Uint8Array(b.length + 2); o[0] = b.length >> 8; o[1] = b.length & 255; o.set(b, 2); return o; }
+function mqttFrame(type, body) {
+  var head = [type], len = body.length;
+  do { var d = len % 128; len = Math.floor(len / 128); if (len > 0) d |= 128; head.push(d); } while (len > 0);
+  var out = new Uint8Array(head.length + body.length);
+  out.set(head, 0); out.set(body, head.length);
+  return out;
+}
+function mqttConnect(cid) {
+  var head = mqttStr('MQTT'), id = mqttStr(cid);
+  var body = new Uint8Array(head.length + 4 + id.length);
+  body.set(head, 0);
+  body[head.length] = 4;       // protocol level 3.1.1
+  body[head.length + 1] = 2;   // clean session
+  body[head.length + 2] = 0;   // keepalive 45s
+  body[head.length + 3] = 45;
+  body.set(id, head.length + 4);
+  return mqttFrame(0x10, body);
+}
+function mqttSubscribe(topic, pid) {
+  var t = mqttStr(topic);
+  var body = new Uint8Array(2 + t.length + 1);
+  body[0] = pid >> 8; body[1] = pid & 255;
+  body.set(t, 2);
+  body[2 + t.length] = 0;      // qos 0
+  return mqttFrame(0x82, body);
+}
+function mqttPublish(topic, payload) {
+  var t = mqttStr(topic);
+  var body = new Uint8Array(t.length + payload.length);
+  body.set(t, 0); body.set(payload, t.length);
+  return mqttFrame(0x30, body);
+}
+
+function netOnBytes(u8) {
+  NET.buf = cat(NET.buf, u8);
+  for (;;) {
+    if (NET.buf.length < 2) return;
+    var i = 1, mult = 1, len = 0, done = false;
+    while (i < NET.buf.length) { var d = NET.buf[i]; len += (d & 127) * mult; mult *= 128; i++; if (!(d & 128)) { done = true; break; } }
+    if (!done) return;
+    if (NET.buf.length < i + len) return;
+    var type = NET.buf[0] >> 4, flags = NET.buf[0] & 15;
+    var body = NET.buf.subarray(i, i + len);
+    NET.buf = NET.buf.slice(i + len);
+    netPacket(type, flags, body);
+  }
+}
+
+function netPacket(type, flags, body) {
+  if (type === 2) {                                   /* CONNACK */
+    if (body[1] !== 0) { netDot(false, 'السيرفر رفض'); return; }
+    if (NET.ws && NET.ws.readyState === 1) NET.ws.send(mqttSubscribe(NET.topic, NET.pid++));
+    return;
+  }
+  if (type === 9) {                                   /* SUBACK */
+    NET.ready = true; NET.retry = 0;
+    if (NET.onUp) { try { NET.onUp(); } catch (e) {} }
+    return;
+  }
+  if (type === 3) {                                   /* PUBLISH */
+    var tl = (body[0] << 8) | body[1], p = 2 + tl;
+    if (((flags >> 1) & 3) > 0) p += 2;
+    netReceive(TD.decode(body.subarray(p)));
+    return;
+  }
+}
+
+function netSeal(msg) {
+  var iv = crypto.getRandomValues(new Uint8Array(12));
+  return crypto.subtle.encrypt({ name: 'AES-GCM', iv: iv }, NET.key, TE.encode(JSON.stringify(msg)))
+    .then(function (ct) { return toB64(cat(iv, new Uint8Array(ct))); });
+}
+function netOpen(b64) {
+  var all = fromB64(b64);
+  return crypto.subtle.decrypt({ name: 'AES-GCM', iv: all.slice(0, 12) }, NET.key, all.slice(12))
+    .then(function (pt) { return JSON.parse(TD.decode(new Uint8Array(pt))); });
+}
+
+function netReceive(b64) {
+  netOpen(b64).then(function (m) {
+    if (!m || typeof m !== 'object') return;
+    if (m.from === NET.role) return;                  /* our own message, echoed by the broker */
+    NET.rx++; ME.lastSeen = Date.now();
+    netHandle(m);
+  }).catch(function () {});
+}
+
+function netOpenSocket() {
+  try { if (NET.ws) { NET.ws.onclose = null; NET.ws.close(); } } catch (e) {}
+  NET.ready = false; NET.buf = new Uint8Array(0);
+  var ws;
+  try { ws = new WebSocket(BROKER_URL, ['mqtt']); } catch (e) { netRetryLater(); return; }
+  ws.binaryType = 'arraybuffer';
+  NET.ws = ws;
+  ws.onopen = function () { try { ws.send(mqttConnect(NET.cid)); } catch (e) {} };
+  ws.onmessage = function (ev) { netOnBytes(new Uint8Array(ev.data)); };
+  ws.onerror = function () {};
+  ws.onclose = function () { if (NET.ws !== ws) return; NET.ready = false; netRetryLater(); };
+  if (!NET.timer) NET.timer = setInterval(function () {
+    if (NET.ws && NET.ws.readyState === 1) { try { NET.ws.send(new Uint8Array([0xC0, 0])); } catch (e) {} }
+  }, 20000);
+}
+
+function netRetryLater() {
+  if (!NET.want) return;
+  netDot(false, 'بنحاول نتصل');
+  NET.retry = Math.min(NET.retry + 1, 7);
+  setTimeout(function () { if (NET.want && !NET.ready) netOpenSocket(); }, Math.min(800 * Math.pow(1.6, NET.retry), 10000));
+}
+
+function netStart(role, tokenHex, keyHex) {
+  NET.role = role;
+  NET.want = true;
+  NET.ready = false;
+  NET.cid = 'estk' + randHex(7);
+  NET.buf = new Uint8Array(0);
+  netDot(null, 'بنوصل...');
+  return crypto.subtle.importKey('raw', hexToBytes(keyHex), { name: 'AES-GCM' }, false, ['encrypt', 'decrypt'])
+    .then(function (k) {
+      NET.key = k;
+      return crypto.subtle.digest('SHA-256', TE.encode('estakhba:' + tokenHex));
+    })
+    .then(function (d) {
+      NET.topic = TOPIC_PREFIX + bytesToHex(new Uint8Array(d)).slice(0, 32);
+      netOpenSocket();
+    });
+}
+
+function netStop() {
+  NET.want = false; NET.ready = false;
+  try { if (NET.ws) { NET.ws.onclose = null; NET.ws.close(); } } catch (e) {}
+  NET.ws = null;
+  if (NET.timer) { clearInterval(NET.timer); NET.timer = null; }
+}
+window.__estk = NET;   /* diagnostics: counters only, never plaintext */
 
 function netDot(ok, label) {
   var d = $('netdot'), l = $('netlbl');
@@ -119,65 +265,42 @@ function overlay(title, sub, btnLabel, onBtn) {
 function hideOverlay() { $('overlay').classList.remove('on'); }
 
 function send(msg) {
-  if (ME.conn && ME.conn.open) { try { ME.conn.send(msg); return true; } catch (e) { return false; } }
-  return false;
+  if (!NET.ready || !NET.ws || NET.ws.readyState !== 1) return false;
+  msg.from = NET.role;
+  NET.q = NET.q.then(function () {
+    return netSeal(msg).then(function (b64) {
+      NET.tx++; NET.lastTx = b64;
+      if (NET.ws && NET.ws.readyState === 1) NET.ws.send(mqttPublish(NET.topic, TE.encode(b64)));
+    });
+  }).catch(function () {});
+  return true;
+}
+
+function netHandle(m) {
+  if (ME.host) {
+    if (m.t === 'hi') {
+      if (!ME.joined) { ME.joined = true; netDot(true, 'متصل'); hideOverlay(); broadcast(); renderAll(); }
+      return;
+    }
+    if (m.t && m.t !== 'hb') hostHandle(m, false);
+    return;
+  }
+  if (m.t) guestHandle(m);
 }
 
 /* ---------- host ---------- */
-function hostCreate(code) {
-  ME.host = true; ME.code = code;
+function hostCreate(code, token, key) {
+  ME.host = true; ME.code = code; ME.token = token; ME.key = key;
+  ME.joined = false; ME.lastSeen = 0;
   S = blankState();
-  var id = peerIdFor(code);
-  var peer = new Peer(id, { config: ICE, debug: 0 });
-  ME.peer = peer;
-  var tries = 0;
-  peer.on('open', function () {
-    netDot(null, 'مستني صاحبك');
+  show('lobby'); renderLobby();
+  NET.onUp = function () {
     hideOverlay();
-    show('lobby');
-    renderLobby();
-  });
-  peer.on('connection', function (conn) {
-    if (ME.conn && ME.conn.open && ME.joined) { try { conn.close(); } catch (e) {} return; }
-    ME.conn = conn;
-    conn.on('open', function () {
-      ME.joined = true;
-      netDot(true, 'متصل');
-      hideOverlay();
-      broadcast(); renderAll();
-    });
-    conn.on('data', function (m) {
-      ME.lastSeen = Date.now();
-      if (!ME.joined) { ME.joined = true; netDot(true, 'متصل'); hideOverlay(); broadcast(); renderAll(); }
-      if (m && m.t === 'pong') return;
-      if (m && m.t) hostHandle(m, false);
-    });
-    conn.on('close', function () {
-      ME.joined = false; netDot(false, 'صاحبك خرج');
-      if (S && S.phase !== 'over') overlay('صاحبك خرج', 'استنى يرجع تاني، الغرفة لسه شغالة واللعبة محفوظة.', null);
-    });
-    conn.on('error', function () {});
-  });
-  peer.on('error', function (err) {
-    var t = (err && err.type) || '';
-    if (t === 'unavailable-id') {
-      tries++;
-      if (tries > 2) { overlay('الكود مستخدم', 'جرّب تعمل غرفة تانية.', 'تمام', resetHome); return; }
-      var nc = randCode(); ME.code = nc; $('lobby-code').textContent = nc;
-      try { peer.destroy(); } catch (e) {}
-      hostCreate(nc); return;
-    }
-    if (t === 'network' || t === 'server-error' || t === 'socket-error') {
-      netDot(false, 'السيرفر مش راد');
-      overlay('النت قطع', 'بنحاول نوصل تاني...', 'حاول تاني', function () { try { peer.reconnect(); } catch (e) {} });
-      return;
-    }
-    netDot(false, 'مشكلة اتصال');
-  });
-  peer.on('disconnected', function () {
-    netDot(false, 'انقطعت');
-    if (!ME.joined) { try { peer.reconnect(); } catch (e) {} }
-  });
+    netDot(ME.joined ? true : null, ME.joined ? 'متصل' : 'مستني صاحبك');
+    if (ME.joined) broadcast();
+    renderAll();
+  };
+  netStart('host', token, key);
 }
 
 function broadcast() {
@@ -283,18 +406,21 @@ function hostNext() {
   broadcast(); renderAll();
 }
 
-/* host heartbeat: detect a phone that vanished without a clean close */
+/* host heartbeat: presence, plus a periodic full-state resync so a dropped packet heals */
 setInterval(function () {
   if (!ME.host) return;
-  if (ME.conn && ME.conn.open) { try { ME.conn.send({ t: 'ping' }); } catch (e) {} }
-  if (ME.joined && ME.lastSeen && Date.now() - ME.lastSeen > 9000) {
+  send({ t: 'hb' });
+  if (ME.joined && ME.lastSeen && Date.now() - ME.lastSeen > 12000) {
     ME.joined = false;
     netDot(false, 'صاحبك فصل');
-    overlay('صاحبك فصل', 'النت عنده قطع أو قفل الصفحة. الغرفة واللعبة محفوظة — أول ما يرجع هيكمل من نفس المكان.', null);
+    if (S && S.phase !== 'over') overlay('صاحبك فصل', 'النت عنده قطع أو قفل الصفحة. الغرفة واللعبة محفوظة — أول ما يرجع هيكمل من نفس المكان.', null);
   }
 }, 2500);
 
+setInterval(function () { if (ME.host && ME.joined) broadcast(); }, 8000);
+
 /* host tick: authoritative clock */
+var lastTickAt = 0;
 setInterval(function () {
   if (!ME.host || !S || S.phase !== 'play') return;
   var left = Math.max(0, S.endsAt - Date.now());
@@ -306,68 +432,40 @@ setInterval(function () {
     broadcast(); renderAll(); return;
   }
   RENDER.left = left; RENDER.leftAt = Date.now(); paintTimer();
-  send({ t: 'tick', left: left });
+  if (Date.now() - lastTickAt > 900) { lastTickAt = Date.now(); send({ t: 'tick', left: left }); }
 }, 500);
 
 /* ---------- guest ---------- */
-function guestJoin(code) {
-  ME.host = false; ME.code = code; S = null;
+function guestJoin(code, token, key) {
+  ME.host = false; ME.code = code; ME.token = token; ME.key = key;
+  ME.joined = false; ME.lastSeen = 0; S = null;
   netDot(null, 'بندخل...');
   overlay('بندخل الغرفة ' + code, 'بنستنى صاحبك يرد...', null);
-  var peer = new Peer({ config: ICE, debug: 0 });
-  ME.peer = peer;
-  var attempts = 0;
-  peer.on('open', function () { connectToHost(); });
-  peer.on('error', function (err) {
-    var t = (err && err.type) || '';
-    if (t === 'peer-unavailable') {
-      attempts++;
-      if (attempts <= 6) { setTimeout(connectToHost, 2500); netDot(null, 'بندور على الغرفة'); return; }
-      overlay('مفيش غرفة بالكود ده', 'اتأكد من الكود تاني، أو خلي صاحبك يعمل غرفة جديدة.', 'رجوع', resetHome);
-      netDot(false, 'مفيش غرفة');
-      return;
-    }
-    if (t === 'network' || t === 'server-error' || t === 'socket-error') {
-      netDot(false, 'السيرفر مش راد');
-      overlay('النت قطع', 'بنحاول نوصل تاني...', 'حاول تاني', function () { try { peer.reconnect(); setTimeout(connectToHost, 1200); } catch (e) {} });
-      return;
-    }
-    netDot(false, 'مشكلة اتصال');
-  });
-  peer.on('disconnected', function () { netDot(false, 'انقطعت'); try { peer.reconnect(); } catch (e) {} });
-
-  ME.retry = function () { try { ME.peer.reconnect(); } catch (e) {} setTimeout(connectToHost, 600); };
-  function connectToHost() {
-    if (ME.conn && ME.conn.open) return;
-    var conn = peer.connect(peerIdFor(code), { reliable: true });
-    ME.conn = conn;
-    conn.on('open', function () {
-      ME.joined = true; attempts = 0;
-      netDot(true, 'متصل'); hideOverlay();
-      conn.send({ t: 'hello' }); renderAll();
-    });
-    conn.on('data', function (m) {
-      ME.lastSeen = Date.now();
-      if (m && m.t === 'ping') { try { conn.send({ t: 'pong' }); } catch (e) {} return; }
-      if (m && m.t) guestHandle(m);
-    });
-    conn.on('close', function () {
-      ME.joined = false; netDot(false, 'الاتصال قطع');
-      overlay('الاتصال قطع', 'بنحاول نرجع الغرفة... لو صاحبك لسه فاتحها هنكمل من نفس المكان.', 'حاول تاني', function () {
-        overlay('بنحاول...', 'استنى لحظة', null);
-        ME.retry();
-      });
-      setTimeout(function () { if (!ME.joined) { try { peer.reconnect(); } catch (e) {} connectToHost(); } }, 4000);
-    });
-    conn.on('error', function () {});
-  }
+  function ask() { send({ t: 'hello' }); }
+  ME.retry = function () {
+    overlay('بندخل الغرفة ' + ME.code, 'بنستنى صاحبك يرد...', null);
+    netDot(null, 'بندور على الغرفة');
+    ask();
+  };
+  NET.onUp = function () {
+    ask();
+    netDot(null, 'بندور على الغرفة');
+    setTimeout(function () {
+      if (ME.joined) return;
+      netDot(false, 'مفيش رد');
+      overlay('مفيش رد من الغرفة', 'اتأكد إن صاحبك فاتح اللعبة دلوقتي. لو اللينك قديم، خليه يفتح غرفة جديدة ويبعتلك لينك جديد.', 'حاول تاني', ask);
+    }, 8000);
+  };
+  netStart('guest', token, key);
 }
 
 setInterval(function () {
-  if (ME.host || !ME.joined) return;
-  if (ME.lastSeen && Date.now() - ME.lastSeen > 9000) {
+  if (ME.host) return;
+  if (!ME.code) return;
+  send({ t: 'hi' });
+  if (ME.joined && ME.lastSeen && Date.now() - ME.lastSeen > 12000) {
     ME.joined = false; netDot(false, 'الاتصال قطع');
-    overlay('الاتصال قطع', 'بنحاول نرجع الغرفة...', 'حاول تاني', function () { if (ME.retry) ME.retry(); });
+    overlay('الاتصال قطع', 'بنحاول نرجع الغرفة... لو صاحبك لسه فاتحها هنكمل من نفس المكان.', 'حاول تاني', function () { if (ME.retry) ME.retry(); });
   }
 }, 2500);
 
@@ -386,7 +484,6 @@ function guestHandle(m) {
   }
   if (m.t === 'tick') { RENDER.left = m.left; RENDER.leftAt = Date.now(); paintTimer(); return; }
 }
-
 /* ---------- intents ---------- */
 function iRole(r) { if (ME.host) { hostHandle({ t: 'role', r: r }, true); } else send({ t: 'role', r: r }); }
 function iToss() { if (ME.host) hostHandle({ t: 'toss' }, true); else send({ t: 'toss' }); }
@@ -442,6 +539,7 @@ function renderLobby() {
   var btn = $('btn-start');
   btn.disabled = !ME.joined;
   $('lobby-hint').textContent = ME.joined ? '' : 'مستني صاحبك يدخل بالكود...';
+  var ll = $('lobby-link'); if (ll) ll.textContent = roomLink();
   $('netlbl').textContent = ME.joined ? 'متصل' : 'مستني';
   netDot(ME.joined ? true : null, ME.joined ? 'متصل' : 'مستني صاحبك');
 }
@@ -589,11 +687,26 @@ function renderOver() {
 setInterval(function () { if (S && S.phase === 'play') paintTimer(); }, 250);
 
 /* ---------- input wiring ---------- */
+function linkHash(code, token, key) { return 'r=' + code + '&t=' + token + '&k=' + key; }
+function roomLink() { return location.origin + location.pathname + '#' + linkHash(ME.code, ME.token, ME.key); }
+/* A room can only be joined from the link: the code alone is a label, the link carries the topic and the key. */
+function parseLink(str) {
+  if (!str) return null;
+  var t = String(str).match(/[#?&]t=([0-9a-fA-F]{32})/);
+  var k = String(str).match(/[#?&]k=([0-9a-fA-F]{32})/);
+  var r = String(str).match(/[#?&]r=([A-Za-z0-9]{4})/);
+  if (!t || !k) return null;
+  return { code: r ? r[1].toUpperCase() : '????', token: t[1].toLowerCase(), key: k[1].toLowerCase() };
+}
+function joinWith(p) {
+  history.replaceState(null, '', '#' + linkHash(p.code, p.token, p.key));
+  show('lobby'); $('lobby-code').textContent = p.code;
+  $('lobby-hint').textContent = 'بندخل...';
+  guestJoin(p.code, p.token, p.key);
+}
 function resetHome() {
-  hideOverlay(); S = null; ME.joined = false;
-  try { if (ME.conn) ME.conn.close(); } catch (e) {}
-  try { if (ME.peer) ME.peer.destroy(); } catch (e) {}
-  ME.conn = null; ME.peer = null;
+  hideOverlay(); S = null; ME.joined = false; ME.code = '';
+  netStop();
   netDot(null, 'لسه');
   history.replaceState(null, '', location.pathname);
   show('home');
@@ -603,28 +716,22 @@ function resetHome() {
 
 $('btn-create').onclick = function () {
   $('home-hint').textContent = '';
-  var code = randCode();
+  var code = randCode(), token = randHex(16), key = randHex(16);
   show('lobby'); $('lobby-code').textContent = code;
-  history.replaceState(null, '', '?r=' + code);
-  hostCreate(code);
+  history.replaceState(null, '', '#' + linkHash(code, token, key));
+  hostCreate(code, token, key);
 };
 $('btn-join').onclick = function () {
-  var code = ($('join-code').value || '').toUpperCase().replace(/[^A-Z0-9]/g, '');
-  if (code.length !== 4) { $('home-hint').textContent = 'الكود 4 حروف'; return; }
-  history.replaceState(null, '', '?r=' + code);
-  show('lobby'); $('lobby-code').textContent = code;
-  $('lobby-hint').textContent = 'بندخل...';
-  guestJoin(code);
+  var p = parseLink($('join-code').value || '');
+  if (!p) { $('home-hint').textContent = 'الصق اللينك الكامل اللي صاحبك بعته'; return; }
+  joinWith(p);
 };
-$('join-code').addEventListener('input', function (e) {
-  e.target.value = e.target.value.toUpperCase().replace(/[^A-Z0-9]/g, '').slice(0, 4);
-});
 $('join-code').addEventListener('keydown', function (e) { if (e.key === 'Enter') $('btn-join').click(); });
 $('btn-copy').onclick = function () {
-  var url = location.origin + location.pathname + '?r=' + ME.code;
-  var txt = 'تعالى نلعب استخبى: ' + url + ' (كود ' + ME.code + ')';
-  if (navigator.share) { navigator.share({ text: txt }).catch(function () {}); return; }
-  if (navigator.clipboard) navigator.clipboard.writeText(txt).then(function () { $('lobby-hint').textContent = 'اتنسخ'; }, function () {});
+  var url = roomLink();
+  var txt = 'تعالى نلعب استخبى: ' + url;
+  if (navigator.clipboard) navigator.clipboard.writeText(txt).then(function () { $('lobby-hint').textContent = 'اللينك اتنسخ — ابعته لصاحبك'; }, function () {});
+  if (navigator.share) { navigator.share({ text: txt }).catch(function () {}); }
 };
 $('role-hider').onclick = function () { iRole('hider'); };
 $('role-seeker').onclick = function () { iRole('seeker'); };
@@ -640,7 +747,7 @@ $('ov-btn').onclick = function () { hideOverlay(); };
 /* auto-resume from ?r= link */
 (function boot() {
   netDot(null, 'لسه');
-  var m = location.search.match(/[?&]r=([A-Za-z0-9]{4})/);
-  if (m) { $('join-code').value = m[1].toUpperCase(); $('home-hint').textContent = 'الكود متسجل — دوس ادخل الغرفة'; }
-  show('home');
+  var p = parseLink(location.hash) || parseLink(location.search);
+  if (p) { joinWith(p); return; }
+  if (/[#?&]r=/.test(location.search + location.hash)) $('home-hint').textContent = 'اللينك ده قديم — خلي صاحبك يفتح غرفة جديدة ويبعتلك لينك جديد';
 })();
