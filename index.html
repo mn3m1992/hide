@@ -82,6 +82,8 @@ input:focus{outline:none;border-color:#ff6e26}
 .spin{width:22px;height:22px;border:3px solid #333;border-top-color:#ff6e26;border-radius:50%;animation:sp .8s linear infinite;margin:0 auto}
 @keyframes sp{to{transform:rotate(360deg)}}
 .foot{font-size:11px;color:#5c5c5c;text-align:center;margin-top:auto;padding-top:4px}
+input.linkin{letter-spacing:0;font-size:13px;text-align:left;direction:ltr;padding:12px}
+.link{font-size:11px;color:#8b8b8b;word-break:break-all;margin-top:10px;line-height:1.5;direction:ltr;text-align:left;user-select:all}
 </style>
 </head>
 <body>
@@ -95,12 +97,12 @@ input:focus{outline:none;border-color:#ff6e26}
     <div class="card" style="text-align:center">
       <div style="font-size:44px">🏚️</div>
       <div class="big" style="margin:6px 0 4px">بيت مظلم.. وشخصية مستخبية</div>
-      <div class="muted">واحد يختفي في أوضة، والتاني يفتح الأماكن ويدور عليه. الاتنين على نفس الصفحة بكود غرفة.</div>
+      <div class="muted">واحد يختفي في أوضة، والتاني يفتح الأماكن ويدور عليه. صاحبك بيدخل بلينك الغرفة اللي هتبعتهوله.</div>
     </div>
     <button class="btn" id="btn-create">اعمل غرفة جديدة</button>
     <div class="card">
-      <label>معاك كود من صاحبك؟</label>
-      <input id="join-code" inputmode="latin" autocomplete="off" autocapitalize="characters" maxlength="4" placeholder="----">
+      <label>معاك لينك من صاحبك؟</label>
+      <input id="join-code" class="linkin" inputmode="text" autocomplete="off" autocapitalize="off" placeholder="https://mn3m1992.github.io/hide/#r=...">
       <div style="height:10px"></div>
       <button class="btn ghost" id="btn-join">ادخل الغرفة</button>
     </div>
@@ -112,7 +114,8 @@ input:focus{outline:none;border-color:#ff6e26}
     <div class="card" style="text-align:center">
       <div class="muted">كود الغرفة</div>
       <div class="code-big" id="lobby-code">----</div>
-      <button class="btn ghost sm" id="btn-copy">انسخ الكود وابعته لصاحبك</button>
+      <button class="btn ghost sm" id="btn-copy">انسخ اللينك وابعته لصاحبك</button>
+      <div class="link" id="lobby-link"></div>
     </div>
     <div class="card">
       <label>اختار دورك للجولة دي</label>
@@ -195,7 +198,6 @@ input:focus{outline:none;border-color:#ff6e26}
   <button class="btn" id="ov-btn" style="display:none">حاول تاني</button>
 </div></div>
 
-<script src="peerjs.min.js"></script>
 <script src="app.js"></script>
 <script>if ("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("./sw.js", { scope: "./" }).catch(() => {}));</script>
 </body>
