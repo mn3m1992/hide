@@ -745,8 +745,13 @@ $('btn-next').onclick = function () { iNext(); };
 $('ov-btn').onclick = function () { hideOverlay(); };
 
 /* auto-resume from ?r= link */
+window.addEventListener('hashchange', function () {
+  var hp = parseLink(location.hash);
+  if (hp && hp.code !== ME.code) joinWith(hp);
+});
 (function boot() {
   netDot(null, 'لسه');
+  show('home');
   var p = parseLink(location.hash) || parseLink(location.search);
   if (p) { joinWith(p); return; }
   if (/[#?&]r=/.test(location.search + location.hash)) $('home-hint').textContent = 'اللينك ده قديم — خلي صاحبك يفتح غرفة جديدة ويبعتلك لينك جديد';
