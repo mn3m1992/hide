@@ -718,7 +718,7 @@ $('btn-create').onclick = function () {
   $('home-hint').textContent = '';
   var code = randCode(), token = randHex(16), key = randHex(16);
   show('lobby'); $('lobby-code').textContent = code;
-  history.replaceState(null, '', '#' + linkHash(code, token, key));
+  history.replaceState(null, '', location.pathname);
   hostCreate(code, token, key);
 };
 $('btn-join').onclick = function () {
