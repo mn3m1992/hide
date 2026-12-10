@@ -202,6 +202,7 @@ function netReceive(b64) {
 }
 
 function netOpenSocket() {
+  NET.lastTry = Date.now();
   try { if (NET.ws) { NET.ws.onclose = null; NET.ws.close(); } } catch (e) {}
   NET.ready = false; NET.buf = new Uint8Array(0);
   var ws;
@@ -223,6 +224,16 @@ function netRetryLater() {
   NET.retry = Math.min(NET.retry + 1, 7);
   setTimeout(function () { if (NET.want && !NET.ready) netOpenSocket(); }, Math.min(800 * Math.pow(1.6, NET.retry), 10000));
 }
+
+/* Phones drop the socket when the screen locks or the network switches: reopen it when it is gone. */
+function netEnsure() {
+  if (!NET.want || NET.ready) return;
+  if (NET.ws && (NET.ws.readyState === 0 || NET.ws.readyState === 1)) return;
+  if (Date.now() - (NET.lastTry || 0) < 4000) return;
+  NET.lastTry = Date.now();
+  netOpenSocket();
+}
+document.addEventListener('visibilitychange', function () { if (!document.hidden) netEnsure(); });
 
 function netStart(role, tokenHex, keyHex) {
   NET.role = role;
@@ -409,6 +420,7 @@ function hostNext() {
 /* host heartbeat: presence, plus a periodic full-state resync so a dropped packet heals */
 setInterval(function () {
   if (!ME.host) return;
+  netEnsure();
   send({ t: 'hb' });
   if (ME.joined && ME.lastSeen && Date.now() - ME.lastSeen > 12000) {
     ME.joined = false;
@@ -462,6 +474,7 @@ function guestJoin(code, token, key) {
 setInterval(function () {
   if (ME.host) return;
   if (!ME.code) return;
+  netEnsure();
   send({ t: 'hi' });
   if (ME.joined && ME.lastSeen && Date.now() - ME.lastSeen > 12000) {
     ME.joined = false; netDot(false, 'الاتصال قطع');
