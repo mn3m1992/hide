@@ -1,0 +1,199 @@
+<!doctype html>
+<html lang="ar" dir="rtl">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width,initial-scale=1,viewport-fit=cover,maximum-scale=1,user-scalable=no">
+<meta name="theme-color" content="#000000">
+<title>استخبى</title>
+<link rel="icon" href="data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 32 32'%3E%3Crect width='32' height='32' rx='8' fill='%23000'/%3E%3Ccircle cx='16' cy='16' r='7' fill='%23ff6e26'/%3E%3C/svg%3E">
+<style>
+*{box-sizing:border-box;-webkit-tap-highlight-color:transparent}
+html,body{margin:0;height:100%;background:#000;color:#f4f1ea;font-family:system-ui,-apple-system,"Segoe UI",Tahoma,sans-serif;overscroll-behavior:none}
+body{display:flex;justify-content:center}
+#app{width:100%;max-width:460px;height:100dvh;display:flex;flex-direction:column;padding:10px 12px calc(12px + env(safe-area-inset-bottom));gap:8px}
+h1{font-size:22px;margin:0;letter-spacing:.5px}
+h1 span{color:#ff6e26}
+.top{display:flex;align-items:center;justify-content:space-between;gap:8px}
+.pill{background:#141414;border:1px solid #262626;border-radius:999px;padding:6px 11px;font-size:13px;display:flex;align-items:center;gap:6px}
+.pill b{color:#ff6e26;font-weight:700}
+.dot{width:8px;height:8px;border-radius:50%;background:#555}
+.dot.ok{background:#3ddc84;box-shadow:0 0 8px #3ddc84}
+.dot.bad{background:#ff3b30;box-shadow:0 0 8px #ff3b30}
+.card{background:#0d0d0d;border:1px solid #242424;border-radius:16px;padding:14px}
+#play-panel{margin-top:auto;padding:11px 13px;font-size:12.5px;line-height:1.6}
+.screen{display:none;flex-direction:column;gap:12px;flex:1}
+.screen.on{display:flex}
+label{font-size:13px;color:#9a9a9a;display:block;margin-bottom:6px}
+input{width:100%;background:#161616;border:1px solid #2c2c2c;color:#f4f1ea;border-radius:12px;padding:14px;font-size:18px;text-align:center;letter-spacing:4px;font-family:inherit}
+input:focus{outline:none;border-color:#ff6e26}
+.btn{appearance:none;border:0;border-radius:14px;padding:15px;font-size:16px;font-weight:700;font-family:inherit;background:#ff6e26;color:#120800;cursor:pointer;width:100%}
+.btn:active{transform:scale(.985)}
+.btn.ghost{background:#161616;color:#f4f1ea;border:1px solid #2c2c2c}
+.btn:disabled{opacity:.4}
+.btn.sm{padding:11px;font-size:14px}
+.dur{font-size:13px;white-space:nowrap;padding:12px 4px}
+.room.can-move{border-color:#2b3550;cursor:pointer}
+.room.can-move .rn{color:#8fa2d6}
+.row{display:flex;gap:8px}
+.muted{color:#8b8b8b;font-size:13px;line-height:1.6}
+.hint{font-size:13px;color:#ff6e26;min-height:18px}
+.code-big{font-size:40px;font-weight:800;letter-spacing:10px;color:#ff6e26;text-align:center;padding:6px 0}
+/* roles */
+.roles{display:grid;grid-template-columns:1fr 1fr;gap:10px}
+.role{border:2px solid #242424;background:#0d0d0d;border-radius:16px;padding:14px 10px;text-align:center;cursor:pointer}
+.role .em{font-size:30px;display:block;margin-bottom:6px}
+.role .nm{font-size:17px;font-weight:800}
+.role .sub{font-size:11px;color:#8b8b8b;margin-top:4px}
+.role.mine{border-color:#ff6e26;background:#1a0f07}
+.role.theirs{opacity:.45}
+.badge{display:inline-block;background:#ff6e26;color:#120800;font-size:11px;font-weight:800;border-radius:999px;padding:3px 8px;margin-top:6px}
+/* chars */
+.chars{display:grid;grid-template-columns:repeat(3,1fr);gap:8px}
+.ch{border:2px solid #242424;background:#0d0d0d;border-radius:14px;padding:10px 4px;text-align:center;cursor:pointer}
+.ch .em{font-size:26px;display:block}
+.ch .nm{font-size:11px;color:#b9b9b9;margin-top:3px}
+.ch.sel{border-color:#ff6e26;background:#1a0f07}
+/* house */
+.house{display:grid;grid-template-columns:repeat(3,1fr);gap:7px;flex:1;min-height:0;grid-auto-rows:1fr}
+.room{background:#0b0b0b;border:1px solid #232323;border-radius:12px;padding:6px 5px;min-height:0;display:flex;flex-direction:column;gap:4px;position:relative;overflow:hidden}
+.room.seeker-here{border-color:#4a6bff;box-shadow:0 0 0 1px #4a6bff inset}
+.room.mine{border-color:#ff6e26;box-shadow:0 0 0 1px #ff6e26 inset}
+.room.can-move{cursor:pointer;border-color:#3a3a3a}
+.room .rn{font-size:12px;color:#9a9a9a;text-align:center;line-height:1.2;min-height:22px;display:flex;align-items:center;justify-content:center;flex:none}
+.spot{border-radius:9px;background:#141414;border:1px solid #262626;font-size:11px;color:#c9c9c9;padding:6px 3px;text-align:center;line-height:1.15;min-height:0;flex:1;display:flex;align-items:center;justify-content:center;gap:2px;flex-direction:column}
+.spot.opened{border-color:#3a3a3a;color:#666;text-decoration:line-through}
+.spot.hider{background:#ff6e26;color:#120800;border-color:#ff6e26;font-weight:800}
+.spot.tappable{cursor:pointer;border-color:#ff6e26;border-style:dashed;color:#ffb98f}
+.spot .ic{font-size:13px}
+.mk{position:absolute;top:4px;left:4px;font-size:12px}
+/* timer */
+.timer{font-variant-numeric:tabular-nums;font-weight:800;font-size:26px;color:#ff6e26;line-height:1}
+.timer.low{color:#ff3b30;animation:pulse .8s infinite}
+@keyframes pulse{50%{opacity:.45}}
+.status{font-size:14px;text-align:center;color:#d8d4cc;min-height:20px;line-height:1.5}
+.big{font-size:20px;font-weight:800;text-align:center}
+.result-em{font-size:64px;text-align:center;line-height:1}
+/* overlay */
+#overlay{position:fixed;inset:0;background:rgba(0,0,0,.88);display:none;align-items:center;justify-content:center;padding:24px;z-index:50;backdrop-filter:blur(3px)}
+#overlay.on{display:flex}
+#overlay .card{max-width:340px;text-align:center;display:flex;flex-direction:column;gap:12px}
+.spin{width:22px;height:22px;border:3px solid #333;border-top-color:#ff6e26;border-radius:50%;animation:sp .8s linear infinite;margin:0 auto}
+@keyframes sp{to{transform:rotate(360deg)}}
+.foot{font-size:11px;color:#5c5c5c;text-align:center;margin-top:auto;padding-top:4px}
+</style>
+</head>
+<body>
+<div id="app">
+  <div class="top">
+    <h1>استخبى<span>.</span></h1>
+    <div class="pill"><span class="dot" id="netdot"></span><span id="netlbl">لسه</span></div>
+  </div>
+
+  <div class="screen on" id="s-home">
+    <div class="card" style="text-align:center">
+      <div style="font-size:44px">🏚️</div>
+      <div class="big" style="margin:6px 0 4px">بيت مظلم.. وشخصية مستخبية</div>
+      <div class="muted">واحد يختفي في أوضة، والتاني يفتح الأماكن ويدور عليه. الاتنين على نفس الصفحة بكود غرفة.</div>
+    </div>
+    <button class="btn" id="btn-create">اعمل غرفة جديدة</button>
+    <div class="card">
+      <label>معاك كود من صاحبك؟</label>
+      <input id="join-code" inputmode="latin" autocomplete="off" autocapitalize="characters" maxlength="4" placeholder="----">
+      <div style="height:10px"></div>
+      <button class="btn ghost" id="btn-join">ادخل الغرفة</button>
+    </div>
+    <div class="hint" id="home-hint"></div>
+    <div class="foot">لعبة اتنين على الموبايل · من غير تحميل ولا حساب</div>
+  </div>
+
+  <div class="screen" id="s-lobby">
+    <div class="card" style="text-align:center">
+      <div class="muted">كود الغرفة</div>
+      <div class="code-big" id="lobby-code">----</div>
+      <button class="btn ghost sm" id="btn-copy">انسخ الكود وابعته لصاحبك</button>
+    </div>
+    <div class="card">
+      <label>اختار دورك للجولة دي</label>
+      <div class="roles">
+        <div class="role" id="role-hider" data-role="hider">
+          <span class="em">🥷</span><span class="nm">الحرامي</span>
+          <div class="sub">بيستخبى في مكان</div>
+          <div id="hider-badge"></div>
+        </div>
+        <div class="role" id="role-seeker" data-role="seeker">
+          <span class="em">👮</span><span class="nm">الظابط</span>
+          <div class="sub">بيدور ويفتح الأماكن</div>
+          <div id="seeker-badge"></div>
+        </div>
+      </div>
+      <div style="height:10px"></div>
+      <button class="btn ghost sm" id="btn-toss">🪙 قرعة — سيبها للعبة تختار</button>
+    </div>
+    <div class="card">
+      <label>مدة الجولة</label>
+      <div class="row">
+        <button class="btn ghost sm dur" data-dur="60">دقيقة</button>
+        <button class="btn ghost sm dur" data-dur="90">دقيقة ونص</button>
+        <button class="btn ghost sm dur" data-dur="120">دقيقتين</button>
+      </div>
+    </div>
+    <button class="btn" id="btn-start">ابدأ الجولة</button>
+    <div class="hint" id="lobby-hint"></div>
+  </div>
+
+  <div class="screen" id="s-hide">
+    <div class="card">
+      <label>اختار شخصيتك</label>
+      <div class="chars" id="chars"></div>
+    </div>
+    <div class="status" id="hide-status">دوس على مكان في البيت تستخبى فيه</div>
+    <div class="house" id="house-hide"></div>
+    <button class="btn" id="btn-confirm-hide" disabled>اتأكدت.. استخبى!</button>
+    <div class="hint" id="hide-hint"></div>
+  </div>
+
+  <div class="screen" id="s-wait">
+    <div class="card" style="text-align:center;padding:26px 14px">
+      <div class="spin"></div>
+      <div class="big" style="margin-top:12px">الحرامي بيستخبى...</div>
+      <div class="muted" id="wait-sub">استنى ثانية</div>
+    </div>
+  </div>
+
+  <div class="screen" id="s-play">
+    <div class="top" style="gap:6px">
+      <div class="pill"><span id="me-role">—</span></div>
+      <div class="timer" id="timer">--</div>
+      <div class="pill">جولة <b id="round-n">1</b></div>
+    </div>
+    <div class="status" id="play-status"></div>
+    <div class="house" id="house-play"></div>
+    <div class="card" id="play-panel"></div>
+    <div class="hint" id="play-hint"></div>
+  </div>
+
+  <div class="screen" id="s-over">
+    <div class="card">
+      <div class="result-em" id="over-em">🎉</div>
+      <div class="big" id="over-title">—</div>
+      <div class="muted" id="over-sub" style="text-align:center;margin-top:6px"></div>
+    </div>
+    <div class="card" style="text-align:center">
+      <div class="muted">النتيجة</div>
+      <div class="big" id="score">0 - 0</div>
+    </div>
+    <button class="btn" id="btn-next">الجولة اللي بعدها</button>
+    <div class="muted" style="text-align:center" id="next-note"></div>
+  </div>
+</div>
+
+<div id="overlay"><div class="card">
+  <div class="big" id="ov-title">بنتوصل...</div>
+  <div class="muted" id="ov-sub"></div>
+  <button class="btn" id="ov-btn" style="display:none">حاول تاني</button>
+</div></div>
+
+<script src="peerjs.min.js"></script>
+<script src="app.js"></script>
+</body>
+</html>
