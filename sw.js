@@ -1,4 +1,4 @@
-const CACHE = 'estakhaba-static-v4';
+const CACHE = 'estakhaba-static-v5';
 const APP_FILES = ['./','./index.html','./app.js','./manifest.json','./icon-192.png','./icon-512.png','./icon-512-maskable.png','./apple-touch-icon.png'];
 /* Install fetches with cache:'reload' so a new build is never pre-seeded from the HTTP cache. */
 self.addEventListener('install', event => event.waitUntil(
